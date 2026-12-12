@@ -4,9 +4,90 @@ import shutil
 import re
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Android Auto: araç ekranındaki düğmeler için beyaz vektör simgeler (Material ikon yolları)
+CAR_ICONS = {
+    "mt_car_play": ("#FFFFFFFF", "M8,5v14l11,-7z"),
+    "mt_car_pause": ("#FFFFFFFF", "M6,19h4V5H6v14zM14,5v14h4V5h-4z"),
+    "mt_car_rewind": ("#FFFFFFFF", "M11,18V6l-8.5,6 8.5,6zM11.5,12l8.5,6V6l-8.5,6z"),
+    "mt_car_forward": ("#FFFFFFFF", "M4,18l8.5,-6L4,6v12zM13,6v12l8.5,-6L13,6z"),
+    "mt_car_next": ("#FFFFFFFF", "M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z"),
+    "mt_car_list": ("#FFFFFFFF", "M3,13h2v-2H3v2zM3,17h2v-2H3v2zM3,9h2V7H3v2zM7,13h14v-2H7v2zM7,17h14v-2H7v2zM7,7v2h14V7H7z"),
+    "mt_car_permission": ("#FFFFFFFF", "M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7zM12,11.5c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z"),
+    "mt_car_shuffle": ("#80FFFFFF", "M10.59,9.17L5.41,4 4,5.41l5.17,5.17 1.42,-1.41zM14.5,4l2.04,2.04L4,18.59 5.41,20 17.96,7.46 20,9.5V4h-5.5zM14.83,13.41l-1.41,1.41 3.13,3.13L14.5,20H20v-5.5l-2.04,2.04 -3.13,-3.13z"),
+    "mt_car_shuffle_on": ("#FFFFFFFF", "M10.59,9.17L5.41,4 4,5.41l5.17,5.17 1.42,-1.41zM14.5,4l2.04,2.04L4,18.59 5.41,20 17.96,7.46 20,9.5V4h-5.5zM14.83,13.41l-1.41,1.41 3.13,3.13L14.5,20H20v-5.5l-2.04,2.04 -3.13,-3.13z"),
+    "mt_car_repeat": ("#80FFFFFF", "M7,7h10v3l4,-4 -4,-4v3H5v6h2V7zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2v4z"),
+    "mt_car_repeat_on": ("#FFFFFFFF", "M7,7h10v3l4,-4 -4,-4v3H5v6h2V7zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2v4z"),
+    "mt_car_repeat_one": ("#FFFFFFFF", "M7,7h10v3l4,-4 -4,-4v3H5v6h2V7zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2v4zM13,15V9h-1l-2,1v1h1.5v4H13z"),
+}
+
+# Android Auto: müzik servisi, park halinde video ekranı ve kapak sağlayıcısı
+CAR_MANIFEST_BLOCK = """    <!-- mediatoolkit:begin -->
+    <service
+      android:name=".nativemodules.MusicPlayerService"
+      android:enabled="true"
+      android:exported="true"
+      android:foregroundServiceType="mediaPlayback">
+      <intent-filter>
+        <action android:name="android.media.browse.MediaBrowserService" />
+      </intent-filter>
+    </service>
+    <service
+      android:name=".nativemodules.VideoCarAppService"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="androidx.car.app.CarAppService" />
+        <category android:name="androidx.car.app.category.NAVIGATION" />
+      </intent-filter>
+    </service>
+    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.mediatoolkit.provider"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/mediatoolkit_file_paths" />
+    </provider>
+    <provider
+      android:name=".nativemodules.CarArtProvider"
+      android:authorities="${applicationId}.carart"
+      android:exported="true" />
+    <meta-data
+      android:name="com.google.android.gms.car.application"
+      android:resource="@xml/automotive_app_desc" />
+    <meta-data
+      android:name="androidx.car.app.minCarApiLevel"
+      android:value="3" />
+    <!-- mediatoolkit:end -->
+  </application>"""
+
+
+def write_car_resources(res_dir):
+    xml_dir = os.path.join(res_dir, "xml")
+    os.makedirs(xml_dir, exist_ok=True)
+    with open(os.path.join(xml_dir, "automotive_app_desc.xml"), "w", encoding="utf-8") as f:
+        f.write("""<?xml version="1.0" encoding="utf-8"?>
+<automotiveApp>
+    <uses name="media" />
+    <uses name="template" />
+</automotiveApp>
+""")
+    drawable_dir = os.path.join(res_dir, "drawable")
+    os.makedirs(drawable_dir, exist_ok=True)
+    for name, (color, path) in CAR_ICONS.items():
+        with open(os.path.join(drawable_dir, f"{name}.xml"), "w", encoding="utf-8") as f:
+            f.write(f"""<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="{color}" android:pathData="{path}" />
+</vector>
+""")
+    print("Wrote Android Auto resources (automotive_app_desc.xml + car icons)")
 ANDROID_DIR = os.path.join(BASE_DIR, "android")
-NATIVE_SRC = os.path.join(BASE_DIR, "native-android", "src", "main", "java", "com", "alierenakgul", "mobilmediatoolkit", "nativemodules")
-TARGET_DIR = os.path.join(ANDROID_DIR, "app", "src", "main", "java", "com", "alierenakgul", "mobilmediatoolkit", "nativemodules")
+NATIVE_SRC = os.path.join(BASE_DIR, "native-android", "src", "main", "java", "com", "erenakgul02", "mobilmediatoolkit", "nativemodules")
+TARGET_DIR = os.path.join(ANDROID_DIR, "app", "src", "main", "java", "com", "erenakgul02", "mobilmediatoolkit", "nativemodules")
 
 def setup_native():
     if not os.path.exists(ANDROID_DIR):
@@ -89,6 +170,12 @@ def setup_native():
             "android.permission.ACCESS_NETWORK_STATE",
             "android.permission.MODIFY_AUDIO_SETTINGS",
             "android.permission.WRITE_SETTINGS",
+            # Android Auto: park halinde video ekranı ve park kilidi (araç hızı, yoksa GPS hızı)
+            "androidx.car.app.NAVIGATION_TEMPLATES",
+            "androidx.car.app.ACCESS_SURFACE",
+            "com.google.android.gms.permission.CAR_SPEED",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
         ]
         for perm in required_perms:
             if perm not in manifest:
@@ -126,28 +213,20 @@ def setup_native():
 </paths>
 """)
 
-        # Register MusicPlayerService and unrestricted MediaToolkit FileProvider
-        service_decl = """    <service
-      android:name=".nativemodules.MusicPlayerService"
-      android:enabled="true"
-      android:exported="false"
-      android:foregroundServiceType="mediaPlayback" />
-    <provider
-      android:name="androidx.core.content.FileProvider"
-      android:authorities="${applicationId}.mediatoolkit.provider"
-      android:exported="false"
-      android:grantUriPermissions="true">
-      <meta-data
-        android:name="android.support.FILE_PROVIDER_PATHS"
-        android:resource="@xml/mediatoolkit_file_paths" />
-    </provider>
-  </application>"""
-        if "MusicPlayerService" not in manifest and "</application>" in manifest:
-            manifest = manifest.replace("</application>", service_decl, 1)
+        write_car_resources(os.path.join(ANDROID_DIR, "app", "src", "main", "res"))
+
+        # Register MusicPlayerService (Android Auto media library), the parked video car screen,
+        # the MediaToolkit FileProvider and the car artwork provider. Older blocks are replaced on re-run.
+        manifest = re.sub(r"\s*<!-- mediatoolkit:begin -->.*?<!-- mediatoolkit:end -->", "", manifest, flags=re.DOTALL)
+        manifest = re.sub(
+            r'\s*<service\s+android:name="\.nativemodules\.MusicPlayerService".*?</provider>',
+            "", manifest, flags=re.DOTALL)
+        if "</application>" in manifest:
+            manifest = manifest.replace("</application>", "\n" + CAR_MANIFEST_BLOCK, 1)
 
         with open(manifest_path, "w", encoding="utf-8") as f:
             f.write(manifest)
-        print("Updated AndroidManifest.xml (permissions + MusicPlayerService + FileProvider)")
+        print("Updated AndroidManifest.xml (permissions + MusicPlayerService + Android Auto + providers)")
 
     # 5. Update app/proguard-rules.pro
     proguard_path = os.path.join(ANDROID_DIR, "app", "proguard-rules.pro")
@@ -188,6 +267,15 @@ def setup_native():
         if "NewPipeExtractor" not in content and "dependencies {" in content:
             content = content.replace("dependencies {", f"dependencies {{\n{dep_line}")
             print("Added NewPipeExtractor v0.27.1 + desugar_jdk_libs_nio to app/build.gradle")
+
+        # Android Auto: Car App Library (park halinde video ekranı + araç hızı)
+        car_deps = """
+    implementation 'androidx.car.app:app:1.7.0'
+    implementation 'androidx.car.app:app-projected:1.7.0'
+"""
+        if "androidx.car.app:app:" not in content and "dependencies {" in content:
+            content = content.replace("dependencies {", f"dependencies {{\n{car_deps}", 1)
+            print("Added androidx.car.app 1.7.0 to app/build.gradle")
 
         # Enable coreLibraryDesugaringEnabled in android block
         desugar_block = """
@@ -230,7 +318,7 @@ def setup_native():
         print("Updated app/build.gradle")
 
     # 7. Register YoutubeDLPackage in MainApplication.kt
-    main_app_path = os.path.join(ANDROID_DIR, "app", "src", "main", "java", "com", "alierenakgul", "mobilmediatoolkit", "MainApplication.kt")
+    main_app_path = os.path.join(ANDROID_DIR, "app", "src", "main", "java", "com", "erenakgul02", "mobilmediatoolkit", "MainApplication.kt")
     if os.path.exists(main_app_path):
         with open(main_app_path, "r", encoding="utf-8") as f:
             app_code = f.read()
@@ -238,7 +326,7 @@ def setup_native():
         # Clean up any old youtubedl-android imports/calls if re-run
         app_code = re.sub(r"import com\.yausername\..*\n?", "", app_code)
 
-        pkg_import = "import com.alierenakgul.mobilmediatoolkit.nativemodules.YoutubeDLPackage"
+        pkg_import = "import com.erenakgul02.mobilmediatoolkit.nativemodules.YoutubeDLPackage"
         if pkg_import not in app_code:
             lines = app_code.splitlines()
             new_lines = []

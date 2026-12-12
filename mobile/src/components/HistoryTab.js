@@ -9,7 +9,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
-  Platform,
   Image,
   TextInput,
   ScrollView,
@@ -537,24 +536,14 @@ export default function HistoryTab({
       }
     };
 
-    if (Platform.OS === 'web') {
-      if (
-        window.confirm(
-          `'${displayTitle}' dosyasını telefon hafızasından ve listeden silmek istediğinize emin misiniz?`
-        )
-      ) {
-        doDelete();
-      }
-    } else {
-      Alert.alert(
-        'Telefondan Kalıcı Olarak Sil',
-        `'${displayTitle}' dosyasını hem uygulama listesinden hem de telefon hafızasından (Download/MediaToolkit) tamamen silmek istediğinize emin misiniz?`,
-        [
-          { text: 'İptal', style: 'cancel' },
-          { text: 'Tamamen Sil', style: 'destructive', onPress: doDelete },
-        ]
-      );
-    }
+    Alert.alert(
+      'Telefondan Kalıcı Olarak Sil',
+      `'${displayTitle}' dosyasını hem uygulama listesinden hem de telefon hafızasından (Download/MediaToolkit) tamamen silmek istediğinize emin misiniz?`,
+      [
+        { text: 'İptal', style: 'cancel' },
+        { text: 'Tamamen Sil', style: 'destructive', onPress: doDelete },
+      ]
+    );
   };
 
   const currentSortLabel =

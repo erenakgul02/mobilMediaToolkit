@@ -1,4 +1,4 @@
-package com.alierenakgul.mobilmediatoolkit.nativemodules
+package com.erenakgul02.mobilmediatoolkit.nativemodules
 
 import android.app.Activity
 import android.app.PictureInPictureParams
@@ -47,7 +47,7 @@ class VideoPlayerActivity : Activity() {
     private var backCallback: android.window.OnBackInvokedCallback? = null
     private var switchingToPipSettings = false
     private var manualOrientation = Configuration.ORIENTATION_UNDEFINED
-    private val pipAction = "com.alierenakgul.mobilmediatoolkit.VIDEO_PIP_TOGGLE"
+    private val pipAction = "com.erenakgul02.mobilmediatoolkit.VIDEO_PIP_TOGGLE"
     private val pipReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != pipAction || active.get() !== this@VideoPlayerActivity) return

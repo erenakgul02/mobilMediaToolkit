@@ -1,4 +1,4 @@
-package com.alierenakgul.mobilmediatoolkit.nativemodules
+package com.erenakgul02.mobilmediatoolkit.nativemodules
 
 import android.app.Activity
 import android.content.Intent

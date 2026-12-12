@@ -1,4 +1,4 @@
-package com.alierenakgul.mobilmediatoolkit.nativemodules
+package com.erenakgul02.mobilmediatoolkit.nativemodules
 
 import android.content.Context
 import android.content.ClipData
@@ -242,11 +242,6 @@ class YoutubeDLModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun isAvailable(promise: Promise) {
-        promise.resolve(true)
-    }
-
-    @ReactMethod
     fun initEngine(promise: Promise) {
         executor.execute {
             try {
@@ -258,11 +253,6 @@ class YoutubeDLModule(private val reactContext: ReactApplicationContext) :
                 promise.reject("INIT_ERROR", e.localizedMessage ?: "Motor başlatılamadı", e)
             }
         }
-    }
-
-    @ReactMethod
-    fun updateEngine(promise: Promise) {
-        promise.resolve("UP_TO_DATE")
     }
 
     @ReactMethod

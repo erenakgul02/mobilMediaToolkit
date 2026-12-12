@@ -7,11 +7,9 @@
 *.dll
 *.so
 *.dylib
-backend/cloudflared.exe
 
 # Downloaded user media files
 backend/downloads/*
-!backend/downloads/.gitkeep
 
 # Python artifacts
 __pycache__/

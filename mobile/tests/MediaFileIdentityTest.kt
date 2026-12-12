@@ -1,4 +1,4 @@
-import com.alierenakgul.mobilmediatoolkit.nativemodules.MediaFileIdentity
+import com.erenakgul02.mobilmediatoolkit.nativemodules.MediaFileIdentity
 import java.io.File
 import kotlin.io.path.createTempDirectory
 

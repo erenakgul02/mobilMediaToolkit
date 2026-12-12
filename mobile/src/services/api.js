@@ -516,11 +516,6 @@ export async function deleteLocalHistoryItem(filename, fileUrlOrPath = '') {
   });
 }
 
-
-export async function checkHealth() {
-  return { status: 'online', native: true };
-}
-
 export async function fetchVideoInfo(url) {
   const cleanUrl = normalizeUrl(url);
   if (!cleanUrl) {
@@ -729,18 +724,6 @@ async function enqueueDownload({ url, type, quality, title, thumbnail, uploader,
   return { taskId, queued: wasBusy, alreadyQueued: false, duplicate: null };
 }
 
-export async function checkProgress(taskId) {
-  if (nativeTasks[taskId]) {
-    const t = nativeTasks[taskId];
-    const queueIndex = downloadQueue.indexOf(taskId);
-    return {
-      ...t,
-      queuePosition: queueIndex >= 0 ? queueIndex + 1 : 0,
-    };
-  }
-  return { status: 'failed', error: 'Görev bulunamadı.' };
-}
-
 export function getDownloadQueueState() {
   const tasks = [];
   for (const id of taskOrderList) {
@@ -783,15 +766,6 @@ export async function clearCompletedDownloadsFromQueue() {
     await YoutubeDLNative?.discardDownload?.(id);
   }
   return getDownloadQueueState();
-}
-
-export async function fetchHistory() {
-  return await getLocalHistory();
-}
-
-export async function deleteHistoryItem(filename) {
-  await deleteLocalHistoryItem(filename);
-  return { success: true };
 }
 
 export async function playVideoInApp(item) {

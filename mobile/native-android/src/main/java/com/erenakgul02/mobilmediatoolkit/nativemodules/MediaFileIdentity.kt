@@ -1,4 +1,4 @@
-package com.alierenakgul.mobilmediatoolkit.nativemodules
+package com.erenakgul02.mobilmediatoolkit.nativemodules
 
 object MediaFileIdentity {
     fun finishPublication(expectedSize: Long, publish: () -> Boolean, readPath: () -> String?): java.io.File {

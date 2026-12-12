@@ -11,12 +11,8 @@
       "resizeMode": "contain",
       "backgroundColor": "#FFFFFF"
     },
-    "ios": {
-      "supportsTablet": true,
-      "bundleIdentifier": "com.alierenakgul.mobilmediatoolkit"
-    },
     "android": {
-      "package": "com.alierenakgul.mobilmediatoolkit",
+      "package": "com.erenakgul02.mobilmediatoolkit",
       "versionCode": 1,
       "usesCleartextTraffic": false,
       "adaptiveIcon": {
@@ -29,15 +25,6 @@
         "READ_EXTERNAL_STORAGE",
         "WRITE_EXTERNAL_STORAGE"
       ]
-    },
-    "web": {
-      "favicon": "./assets/favicon.png",
-      "name": "Media Toolkit",
-      "shortName": "Media Toolkit",
-      "themeColor": "#FFFFFF",
-      "backgroundColor": "#FFFFFF",
-      "display": "standalone",
-      "orientation": "any"
     },
     "plugins": [
       "expo-sharing",
