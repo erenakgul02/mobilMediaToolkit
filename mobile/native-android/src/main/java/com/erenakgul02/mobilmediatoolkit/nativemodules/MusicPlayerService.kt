@@ -65,11 +65,28 @@ class MusicPlayerService : MediaBrowserService() {
         private const val ROOT_ID = "mt_root"
         private const val SONGS_ID = "mt_songs"
         private const val VIDEOS_ID = "mt_videos"
+        private const val PLAYLISTS_ID = "mt_playlists"
+        private const val PLAYLIST_PREFIX = "mt_pl:" // + çalma listesi kimliği ('|' içermez)
+        private const val RECENT_ID = "mt_recent"
+        private const val RESUME_MEDIA_ID = "mt_resume"
         private const val SHUFFLE_PREFIX = "mt_shuffle|"
         private const val ITEM_PREFIX = "mt_item|"
         private const val CUSTOM_SHUFFLE = "mt.custom.shuffle"
         private const val CUSTOM_REPEAT = "mt.custom.repeat"
+        private const val CUSTOM_REWIND = "mt.custom.rewind10"
+        private const val CUSTOM_FORWARD = "mt.custom.forward10"
+        private const val CUSTOM_FX = "mt.custom.fx"
+        private const val SEEK_STEP_MS = 10_000
         private const val MAX_QUEUE = 100
+        private const val MAX_SAVED_QUEUE = 300
+        private const val CAR_PREFS = "MediaToolkitCarPrefs"
+        private const val KEY_PLAYLISTS = "playlists"
+        private const val KEY_LAST_QUEUE = "last_queue"
+        private const val KEY_LAST_INDEX = "last_index"
+        private val FX_LABELS = mapOf(
+            "NORMAL" to "Normal", "BASS" to "Bas", "TREBLE" to "Tiz",
+            "VOCAL" to "Vokal", "PARTY" to "Parti", "LOUD" to "Yüksek",
+        )
         private val TRUSTED_BROWSERS = setOf(
             "com.google.android.projection.gearhead", // Android Auto
             "com.google.android.carassistant",
@@ -151,6 +168,28 @@ class MusicPlayerService : MediaBrowserService() {
                     context.startService(intent)
                 }
             }
+        }
+
+        private const val KEY_DARK_THEME = "dark_theme"
+
+        // Uygulamanın teması: gece = turuncu vurgu, gündüz = yeşil vurgu.
+        @Volatile
+        private var carDarkTheme: Boolean = true
+
+        /** Uygulamada tema değişince araç ekranındaki kapak ve düğme renklerini günceller. */
+        fun syncCarTheme(context: Context, isDark: Boolean) {
+            context.getSharedPreferences(CAR_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DARK_THEME, isDark).apply()
+            if (carDarkTheme == isDark) return
+            carDarkTheme = isDark
+            instance?.let { svc -> svc.mainHandler.post { svc.refreshCarTheme() } }
+        }
+
+        /** JS tarafındaki çalma listelerinin özetini saklar; araç kütüphanesi buradan okur. */
+        fun syncCarPlaylists(context: Context, json: String) {
+            val valid = runCatching { org.json.JSONArray(json) }.isSuccess
+            if (!valid) return
+            context.getSharedPreferences(CAR_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PLAYLISTS, json).apply()
+            instance?.let { svc -> svc.mainHandler.post { runCatching { svc.notifyChildrenChanged(PLAYLISTS_ID) } } }
         }
 
         fun pauseIfPlaying() {
@@ -465,6 +504,7 @@ class MusicPlayerService : MediaBrowserService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        carDarkTheme = getSharedPreferences(CAR_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DARK_THEME, carDarkTheme)
         createNotificationChannel()
         initMediaSession()
         androidx.core.content.ContextCompat.registerReceiver(this, noisyReceiver,
@@ -490,28 +530,44 @@ class MusicPlayerService : MediaBrowserService() {
         val trusted = clientPackageName == packageName || clientPackageName in TRUSTED_BROWSERS ||
             clientUid == Process.SYSTEM_UID || clientUid == Process.myUid()
         if (!trusted) return null
-        // Sistem arayüzünün "son çalınan" isteğini desteklemiyoruz.
-        if (rootHints?.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT) == true) return null
+        // Sistem "son çalınanı" soruyorsa (araç açılışı, kaldığı yerden devam kartı) son şarkıyı ver.
+        if (rootHints?.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT) == true) {
+            if (getSharedPreferences(CAR_PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_QUEUE, null) == null) return null
+            return MediaBrowserService.BrowserRoot(RECENT_ID, Bundle().apply {
+                putBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT, true)
+            })
+        }
         val extras = Bundle().apply {
             putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
-            putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1) // sekmeler/listeler
-            putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 2)  // kapaklı ızgara
+            putBoolean("android.media.browse.SEARCH_SUPPORTED", true)
+            putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1) // liste
+            putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)  // liste
         }
         return MediaBrowserService.BrowserRoot(ROOT_ID, extras)
     }
 
     override fun onLoadChildren(parentId: String, result: MediaBrowserService.Result<MutableList<MediaBrowser.MediaItem>>) {
         if (parentId == ROOT_ID) {
+            // Kök öğeleri araç ekranında üstteki sekmeler olur (en fazla 4).
             result.sendResult(mutableListOf(
-                browsable(SONGS_ID, "Şarkılar", "İndirilen şarkılar"),
+                browsable(SONGS_ID, "Şarkılarım", "İndirilen şarkılar"),
+                browsable(PLAYLISTS_ID, "Çalma listelerim", "Uygulamada oluşturdukların"),
                 browsable(VIDEOS_ID, "Videolar", "Araçta ses olarak çalar"),
             ))
             return
         }
-        if (parentId != SONGS_ID && parentId != VIDEOS_ID) { result.sendResult(mutableListOf()); return }
+        val known = parentId == SONGS_ID || parentId == VIDEOS_ID || parentId == PLAYLISTS_ID ||
+            parentId == RECENT_ID || parentId.startsWith(PLAYLIST_PREFIX)
+        if (!known) { result.sendResult(mutableListOf()); return }
         result.detach()
         browseExecutor.execute {
-            val items = runCatching { buildChildren(parentId) }.getOrElse {
+            val items = runCatching {
+                when (parentId) {
+                    PLAYLISTS_ID -> buildPlaylistFolders()
+                    RECENT_ID -> buildRecent()
+                    else -> buildChildren(parentId)
+                }
+            }.getOrElse {
                 Log.w(TAG, "Araç kütüphanesi okunamadı: ${it.message}")
                 mutableListOf()
             }
@@ -519,22 +575,56 @@ class MusicPlayerService : MediaBrowserService() {
         }
     }
 
-    private fun browsable(id: String, title: String, subtitle: String) = MediaBrowser.MediaItem(
-        MediaDescription.Builder().setMediaId(id).setTitle(title).setSubtitle(subtitle).build(),
+    override fun onSearch(query: String, extras: Bundle?, result: MediaBrowserService.Result<MutableList<MediaBrowser.MediaItem>>) {
+        result.detach()
+        browseExecutor.execute {
+            val items = runCatching {
+                searchMedia(query).take(50).map { playableItem(if (it.isVideo) VIDEOS_ID else SONGS_ID, it, ensureArt = false) }.toMutableList()
+            }.getOrElse { mutableListOf() }
+            mainHandler.post { runCatching { result.sendResult(items) } }
+        }
+    }
+
+    private fun browsable(id: String, title: String, subtitle: String, icon: Uri? = null) = MediaBrowser.MediaItem(
+        MediaDescription.Builder().setMediaId(id).setTitle(title).setSubtitle(subtitle).setIconUri(icon).build(),
         MediaBrowser.MediaItem.FLAG_BROWSABLE
     )
 
+    private fun playableItem(category: String, item: CarMediaItem, ensureArt: Boolean): MediaBrowser.MediaItem {
+        var uri = CarArtwork.uri(this, item.artKey)
+        if (uri == null && ensureArt) {
+            CarArtwork.extractFromMedia(this, item.file, item.artKey)
+            uri = CarArtwork.uri(this, item.artKey)
+        }
+        val subtitle = listOf(item.artist, CarMediaLibrary.formatDuration(item.durationMs)).filter { it.isNotBlank() }.joinToString(" · ")
+        return MediaBrowser.MediaItem(
+            MediaDescription.Builder()
+                .setMediaId("$ITEM_PREFIX$category|${item.file.absolutePath}")
+                .setTitle(item.title)
+                .setSubtitle(subtitle)
+                .setIconUri(uri)
+                .build(),
+            MediaBrowser.MediaItem.FLAG_PLAYABLE
+        )
+    }
+
+    private fun mediaFor(category: String): List<CarMediaItem> = when {
+        category == VIDEOS_ID -> CarMediaLibrary.videos()
+        category.startsWith(PLAYLIST_PREFIX) -> playlistMedia(category.removePrefix(PLAYLIST_PREFIX))
+        else -> CarMediaLibrary.songs()
+    }
+
     private fun buildChildren(parentId: String): MutableList<MediaBrowser.MediaItem> {
-        val videos = parentId == VIDEOS_ID
-        val media = if (videos) CarMediaLibrary.videos() else CarMediaLibrary.songs()
+        val media = mediaFor(parentId)
+        val noun = if (parentId == VIDEOS_ID) "video" else "şarkı"
         val list = mutableListOf<MediaBrowser.MediaItem>()
         if (media.size > 1) {
             list += MediaBrowser.MediaItem(
                 MediaDescription.Builder()
                     .setMediaId(SHUFFLE_PREFIX + parentId)
-                    .setTitle(if (videos) "Tüm videoları karışık çal" else "Tümünü karışık çal")
-                    .setSubtitle("${media.size} ${if (videos) "video" else "şarkı"}")
-                    .setIconUri(media.firstNotNullOfOrNull { CarArtwork.uri(this, it.artKey) })
+                    .setTitle("Karışık çal")
+                    .setSubtitle("${media.size} $noun")
+                    .setIconUri(Uri.parse("android.resource://$packageName/${drawableId(themedIcon("mt_car_shuffle_on"), android.R.drawable.ic_menu_rotate)}"))
                     .build(),
                 MediaBrowser.MediaItem.FLAG_PLAYABLE
             )
@@ -542,27 +632,69 @@ class MusicPlayerService : MediaBrowserService() {
         // Kapağı olmayanlar için kapak üret (ilk açılışta yavaşlamasın diye sınırlı sayıda).
         var generated = 0
         for (item in media) {
-            var uri = CarArtwork.uri(this, item.artKey)
-            if (uri == null && generated < 24) {
-                generated++
-                CarArtwork.extractFromMedia(this, item.file, item.artKey)
-                uri = CarArtwork.uri(this, item.artKey)
-            }
-            val subtitle = listOf(item.artist, CarMediaLibrary.formatDuration(item.durationMs)).filter { it.isNotBlank() }.joinToString(" · ")
-            list += MediaBrowser.MediaItem(
-                MediaDescription.Builder()
-                    .setMediaId("$ITEM_PREFIX$parentId|${item.file.absolutePath}")
-                    .setTitle(item.title)
-                    .setSubtitle(subtitle)
-                    .setIconUri(uri)
-                    .build(),
-                MediaBrowser.MediaItem.FLAG_PLAYABLE
-            )
+            val makeArt = generated < 24 && CarArtwork.uri(this, item.artKey) == null
+            if (makeArt) generated++
+            list += playableItem(parentId, item, ensureArt = makeArt)
         }
         return list
     }
 
+    private data class CarPlaylist(val id: String, val name: String, val files: List<String>)
+
+    private fun savedPlaylists(): List<CarPlaylist> {
+        val raw = getSharedPreferences(CAR_PREFS, Context.MODE_PRIVATE).getString(KEY_PLAYLISTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").takeIf { it.isNotBlank() && !it.contains('|') } ?: return@mapNotNull null
+                val names = o.optJSONArray("trackFilenames")
+                val files = if (names == null) emptyList() else (0 until names.length()).map { names.optString(it) }.filter { it.isNotBlank() }
+                CarPlaylist(id, o.optString("name").ifBlank { "Çalma listesi" }, files)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun playlistMedia(id: String): List<CarMediaItem> {
+        val pl = savedPlaylists().firstOrNull { it.id == id } ?: return emptyList()
+        val byName = CarMediaLibrary.all().associateBy { it.file.name.lowercase() }
+        return pl.files.mapNotNull { byName[File(it).name.lowercase()] }
+    }
+
+    private fun buildPlaylistFolders(): MutableList<MediaBrowser.MediaItem> {
+        val playlists = savedPlaylists()
+        if (playlists.isEmpty()) {
+            return mutableListOf(MediaBrowser.MediaItem(
+                MediaDescription.Builder().setMediaId("mt_empty")
+                    .setTitle("Henüz çalma listesi yok")
+                    .setSubtitle("Telefondaki uygulamadan oluşturabilirsin").build(),
+                MediaBrowser.MediaItem.FLAG_BROWSABLE
+            ))
+        }
+        val byName = CarMediaLibrary.all().associateBy { it.file.name.lowercase() }
+        return playlists.map { pl ->
+            val media = pl.files.mapNotNull { byName[File(it).name.lowercase()] }
+            browsable(PLAYLIST_PREFIX + pl.id, pl.name, "${media.size} şarkı",
+                media.firstNotNullOfOrNull { CarArtwork.uri(this, it.artKey) })
+        }.toMutableList()
+    }
+
+    private fun buildRecent(): MutableList<MediaBrowser.MediaItem> {
+        val (tracks, index) = loadSavedQueue()
+        val track = tracks.getOrNull(index) ?: return mutableListOf()
+        return mutableListOf(MediaBrowser.MediaItem(
+            MediaDescription.Builder()
+                .setMediaId(RESUME_MEDIA_ID)
+                .setTitle(track.title)
+                .setSubtitle(track.uploader.ifEmpty { "Media Toolkit" })
+                .setIconUri(CarArtwork.uri(this, CarArtwork.keyFor(File(track.filePath).name)))
+                .build(),
+            MediaBrowser.MediaItem.FLAG_PLAYABLE
+        ))
+    }
+
     private fun playFromCarMediaId(mediaId: String) {
+        if (mediaId == RESUME_MEDIA_ID) { resumeLastSession(); return }
         browseExecutor.execute {
             val (category, path, shuffle) = when {
                 mediaId.startsWith(SHUFFLE_PREFIX) -> Triple(mediaId.removePrefix(SHUFFLE_PREFIX), null, true)
@@ -572,18 +704,133 @@ class MusicPlayerService : MediaBrowserService() {
                 }
                 else -> return@execute
             }
-            val media = if (category == VIDEOS_ID) CarMediaLibrary.videos() else CarMediaLibrary.songs()
+            val media = mediaFor(category)
             if (media.isEmpty()) return@execute
             val start = if (shuffle) Random.nextInt(media.size)
                 else media.indexOfFirst { it.file.absolutePath == path }.coerceAtLeast(0)
-            mainHandler.post {
-                if (shuffle) shuffleEnabled = true
-                VideoPlayerActivity.closeActive()
-                CarVideoController.stopActive()
-                runCatching { startPlayback(this, media.map { it.toTrack() }, start) }
-                    .onFailure { Log.w(TAG, "Araçtan oynatma başlatılamadı: ${it.message}") }
+            playCarMedia(media, start, shuffle)
+        }
+    }
+
+    /** browseExecutor üzerinden çağrılır; oynatmayı ana iş parçacığında başlatır. */
+    private fun playCarMedia(media: List<CarMediaItem>, start: Int, shuffle: Boolean) {
+        mainHandler.post {
+            if (shuffle) shuffleEnabled = true
+            VideoPlayerActivity.closeActive()
+            CarVideoController.stopActive()
+            runCatching { startPlayback(this, media.map { it.toTrack() }, start) }
+                .onFailure { Log.w(TAG, "Araçtan oynatma başlatılamadı: ${it.message}") }
+        }
+    }
+
+    // ---- Sesli komut ("Media Toolkit'te ... çal") ----
+
+    private fun normalizeForSearch(text: String): String = text.lowercase(java.util.Locale.forLanguageTag("tr"))
+        .replace('ç', 'c').replace('ğ', 'g').replace('ı', 'i').replace('ö', 'o').replace('ş', 's').replace('ü', 'u')
+        .replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    private fun searchMedia(query: String): List<CarMediaItem> {
+        val words = normalizeForSearch(query).split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        return CarMediaLibrary.all().filter { item ->
+            val hay = normalizeForSearch("${item.title} ${item.artist} ${item.file.nameWithoutExtension}")
+            words.all { hay.contains(it) }
+        }.sortedBy { it.isVideo } // önce şarkılar
+    }
+
+    private fun playFromSearch(query: String?) {
+        val q = query?.trim().orEmpty()
+        if (q.isEmpty()) {
+            // "Media Toolkit'i çal" → kaldığı yerden devam, yoksa tüm şarkıları karışık.
+            if (loadSavedQueue().first.isNotEmpty()) { resumeLastSession(); return }
+            browseExecutor.execute {
+                val songs = CarMediaLibrary.songs()
+                if (songs.isNotEmpty()) playCarMedia(songs, Random.nextInt(songs.size), shuffle = true)
+            }
+            return
+        }
+        browseExecutor.execute {
+            val normalized = normalizeForSearch(q)
+            val lists = savedPlaylists()
+            val matchedList = lists.firstOrNull { normalizeForSearch(it.name) == normalized }
+                ?: lists.firstOrNull { normalizeForSearch(it.name).contains(normalized) }
+            val playlistItems = matchedList?.let { playlistMedia(it.id) }.orEmpty()
+            when {
+                playlistItems.isNotEmpty() -> playCarMedia(playlistItems, 0, shuffle = false)
+                else -> {
+                    val matches = searchMedia(q)
+                    if (matches.isNotEmpty()) playCarMedia(matches, 0, shuffle = false)
+                    else mainHandler.post { showSearchError("\"$q\" bulunamadı") }
+                }
             }
         }
+    }
+
+    private fun showSearchError(message: String) {
+        mediaSession?.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY_FROM_SEARCH or PlaybackState.ACTION_PLAY_FROM_MEDIA_ID)
+                .setState(PlaybackState.STATE_ERROR, 0L, 0f)
+                .setErrorMessage(message)
+                .build()
+        )
+        // Birkaç saniye sonra normal duruma dön.
+        mainHandler.postDelayed({ updateMediaSessionPlaybackState() }, 4000L)
+    }
+
+    // ---- Kaldığı yerden devam ----
+
+    private fun saveQueueForResume() {
+        if (playlist.isEmpty() || currentIndex !in playlist.indices) return
+        if (playlist[currentIndex].id.startsWith("preview_")) return
+        val from = (currentIndex - MAX_SAVED_QUEUE / 2).coerceAtLeast(0)
+        val to = (from + MAX_SAVED_QUEUE).coerceAtMost(playlist.size)
+        val arr = org.json.JSONArray()
+        for (i in from until to) {
+            val t = playlist[i]
+            arr.put(org.json.JSONObject().apply {
+                put("id", t.id); put("title", t.title); put("uploader", t.uploader)
+                put("filePath", t.filePath); put("filename", t.filename); put("thumbnail", t.thumbnail)
+            })
+        }
+        runCatching {
+            getSharedPreferences(CAR_PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_LAST_QUEUE, arr.toString())
+                .putInt(KEY_LAST_INDEX, currentIndex - from)
+                .apply()
+        }
+    }
+
+    private fun loadSavedQueue(): Pair<List<PlaylistTrack>, Int> {
+        val prefs = getSharedPreferences(CAR_PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_LAST_QUEUE, null) ?: return emptyList<PlaylistTrack>() to -1
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val savedIndex = prefs.getInt(KEY_LAST_INDEX, 0)
+            val tracks = mutableListOf<PlaylistTrack>()
+            var index = 0
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val path = o.optString("filePath").removePrefix("file://")
+                if (path.isBlank() || !File(path).exists()) continue
+                if (i == savedIndex) index = tracks.size
+                tracks += PlaylistTrack(
+                    id = o.optString("id"), title = o.optString("title"), uploader = o.optString("uploader"),
+                    filePath = path, filename = o.optString("filename"), thumbnail = o.optString("thumbnail"),
+                )
+            }
+            tracks.toList() to index.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+        }.getOrDefault(emptyList<PlaylistTrack>() to -1)
+    }
+
+    /** Son çalınan sırayı ve şarkıyı geri yükler; şarkı kaydedilen saniyeden devam eder. */
+    private fun resumeLastSession() {
+        val (tracks, index) = loadSavedQueue()
+        if (tracks.isEmpty()) return
+        VideoPlayerActivity.closeActive()
+        CarVideoController.stopActive()
+        runCatching { startPlayback(this, tracks, index) }
+            .onFailure { Log.w(TAG, "Kaldığı yerden devam edilemedi: ${it.message}") }
     }
 
     private fun updateQueue() {
@@ -767,6 +1014,8 @@ class MusicPlayerService : MediaBrowserService() {
         mediaSession = MediaSession(this, "MediaToolkitMusicSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
+                    // Çalan bir şey yoksa (araç yeni bağlandı, servis yeniden başladı) kaldığı yerden devam et.
+                    if (playlist.getOrNull(currentIndex) == null) { resumeLastSession(); return }
                     if (!isPlayingState) togglePlayPause()
                 }
 
@@ -802,10 +1051,25 @@ class MusicPlayerService : MediaBrowserService() {
                     playCurrentTrack()
                 }
 
+                override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+                    playFromSearch(query)
+                }
+
                 override fun onCustomAction(action: String, extras: Bundle?) {
                     when (action) {
                         CUSTOM_SHUFFLE -> toggleShuffleMode()
                         CUSTOM_REPEAT -> cycleRepeatModeState()
+                        CUSTOM_REWIND, CUSTOM_FORWARD -> {
+                            val pos = (if (playerPrepared) runCatching { mediaPlayer?.currentPosition }.getOrNull() else null)
+                                ?: currentPositionMs
+                            seekToInternal(pos + if (action == CUSTOM_FORWARD) SEEK_STEP_MS else -SEEK_STEP_MS)
+                            return
+                        }
+                        CUSTOM_FX -> {
+                            val presets = AudioFxEngine.PRESETS
+                            val next = presets[(presets.indexOf(audioPreset) + 1).mod(presets.size)]
+                            setAudioPresetState(next)
+                        }
                         else -> return
                     }
                     updateMediaSessionPlaybackState()
@@ -822,6 +1086,42 @@ class MusicPlayerService : MediaBrowserService() {
 
     private fun defaultVinyl(): Bitmap = bitmapCache.get("__default_vinyl__")
         ?: createVinylRecordBitmap(null).also { bitmapCache.put("__default_vinyl__", it) }
+
+    /** Açık durumdaki düğme simgesi temaya göre seçilir (gündüz: "_day" yeşil sürüm). */
+    private fun themedIcon(name: String): String = if (carDarkTheme) name else "${name}_day"
+
+    private fun defaultSquareArt(): Bitmap {
+        val dark = carDarkTheme
+        val cacheKey = if (dark) "__default_square_night__" else "__default_square_day__"
+        bitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        // Renkler uygulamanın temasıyla aynı (src/theme.js).
+        val background = Color.parseColor(if (dark) "#181818" else "#F5F7F6")
+        val accent = Color.parseColor(if (dark) "#FF9B45" else "#176B46")
+        val onAccent = Color.parseColor(if (dark) "#16100B" else "#FFFFFF")
+        val size = 320
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(background)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+        canvas.drawCircle(size / 2f, size / 2f, size * 0.28f, paint)
+        paint.color = onAccent
+        paint.textSize = size * 0.34f
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText("♪", size / 2f, size / 2f + paint.textSize * 0.35f, paint)
+        bitmapCache.put(cacheKey, bmp)
+        return bmp
+    }
+
+    /** Tema değişince çalan şarkının yer tutucu kapağını, düğmeleri ve listeleri yeniler. */
+    private fun refreshCarTheme() {
+        playlist.getOrNull(currentIndex)?.let { updateMediaSessionMetadata(it, currentDurationMs.toLong()) }
+        updateMediaSessionPlaybackState()
+        runCatching {
+            notifyChildrenChanged(SONGS_ID)
+            notifyChildrenChanged(VIDEOS_ID)
+            savedPlaylists().forEach { notifyChildrenChanged(PLAYLIST_PREFIX + it.id) }
+        }
+    }
 
     private fun applyArtwork(track: PlaylistTrack, cover: Bitmap?, artUri: Uri?) {
         currentCoverBitmap = cover
@@ -900,6 +1200,7 @@ class MusicPlayerService : MediaBrowserService() {
         playWhenPrepared = true
         loadArtworkForTrack(track)
         updateQueue()
+        saveQueueForResume()
 
         try {
             val mp = MediaPlayer().apply {
@@ -1118,12 +1419,11 @@ class MusicPlayerService : MediaBrowserService() {
             .putLong(MediaMetadata.METADATA_KEY_TRACK_NUMBER, (currentIndex + 1).toLong())
             .putLong(MediaMetadata.METADATA_KEY_NUM_TRACKS, playlist.size.toLong())
 
-        val artwork = currentCoverBitmap?.takeIf { !it.isRecycled } ?: currentVinylBitmap?.takeIf { !it.isRecycled }
-        if (artwork != null) {
-            builder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
-            builder.putBitmap(MediaMetadata.METADATA_KEY_ART, artwork)
-            builder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, artwork)
-        }
+        // Kapak yoksa plak değil, düz kare bir yer tutucu gösterilir.
+        val artwork = currentCoverBitmap?.takeIf { !it.isRecycled } ?: defaultSquareArt()
+        builder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
+        builder.putBitmap(MediaMetadata.METADATA_KEY_ART, artwork)
+        builder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, artwork)
         currentArtUri?.toString()?.let { uri ->
             builder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, uri)
             builder.putString(MediaMetadata.METADATA_KEY_ART_URI, uri)
@@ -1141,13 +1441,24 @@ class MusicPlayerService : MediaBrowserService() {
         val shuffleAction = PlaybackState.CustomAction.Builder(
             CUSTOM_SHUFFLE,
             if (shuffleEnabled) "Karışık çal: açık" else "Karışık çal: kapalı",
-            drawableId(if (shuffleEnabled) "mt_car_shuffle_on" else "mt_car_shuffle", android.R.drawable.ic_menu_rotate)
+            drawableId(if (shuffleEnabled) themedIcon("mt_car_shuffle_on") else "mt_car_shuffle", android.R.drawable.ic_menu_rotate)
         ).build()
         val repeatAction = PlaybackState.CustomAction.Builder(
             CUSTOM_REPEAT,
             when (repeatMode) { "ALL" -> "Tekrar: tümü"; "ONE" -> "Tekrar: bu şarkı"; else -> "Tekrar: kapalı" },
-            drawableId(when (repeatMode) { "ALL" -> "mt_car_repeat_on"; "ONE" -> "mt_car_repeat_one"; else -> "mt_car_repeat" },
+            drawableId(when (repeatMode) { "ALL" -> themedIcon("mt_car_repeat_on"); "ONE" -> themedIcon("mt_car_repeat_one"); else -> "mt_car_repeat" },
                 android.R.drawable.ic_menu_revert)
+        ).build()
+        val rewindAction = PlaybackState.CustomAction.Builder(
+            CUSTOM_REWIND, "10 sn geri", drawableId("mt_car_replay10", android.R.drawable.ic_media_rew)
+        ).build()
+        val forwardAction = PlaybackState.CustomAction.Builder(
+            CUSTOM_FORWARD, "10 sn ileri", drawableId("mt_car_forward10", android.R.drawable.ic_media_ff)
+        ).build()
+        val fxAction = PlaybackState.CustomAction.Builder(
+            CUSTOM_FX,
+            "Ses efekti: ${FX_LABELS[audioPreset] ?: "Normal"}",
+            drawableId(if (audioPreset == "NORMAL") "mt_car_eq" else themedIcon("mt_car_eq_on"), android.R.drawable.ic_menu_manage)
         ).build()
 
         val state = PlaybackState.Builder()
@@ -1160,12 +1471,17 @@ class MusicPlayerService : MediaBrowserService() {
                     PlaybackState.ACTION_SEEK_TO or
                     PlaybackState.ACTION_STOP or
                     PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or
-                    PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
+                    PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM or
+                    PlaybackState.ACTION_PLAY_FROM_SEARCH
             )
             .setState(stateInt, currentPositionMs.toLong(), speed)
             .setActiveQueueItemId(if (currentIndex >= 0) currentIndex.toLong() else MediaSession.QueueItem.UNKNOWN_ID.toLong())
+            // Araç ilk iki ek düğmeyi oynat düğmesinin yanında, kalanları "daha fazla" menüsünde gösterir.
+            .addCustomAction(rewindAction)
+            .addCustomAction(forwardAction)
             .addCustomAction(shuffleAction)
             .addCustomAction(repeatAction)
+            .addCustomAction(fxAction)
             .build()
         session.setPlaybackState(state)
     }

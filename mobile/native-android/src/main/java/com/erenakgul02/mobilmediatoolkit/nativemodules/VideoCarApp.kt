@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import androidx.car.app.ScreenManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -82,8 +84,17 @@ class VideoCarAppService : CarAppService() {
 }
 
 class VideoCarSession : Session() {
+    private var controller: CarVideoController? = null
+
+    override fun onCarConfigurationChanged(newConfiguration: Configuration) {
+        // Gece/gündüz geçişi: oynatıcı renklerini ve şablonları yenile.
+        controller?.applyTheme()
+        runCatching { carContext.getCarService(ScreenManager::class.java).top.invalidate() }
+    }
+
     override fun onCreateScreen(intent: Intent): Screen {
         val controller = CarVideoController(carContext)
+        this.controller = controller
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) = controller.release()
         })
@@ -94,10 +105,34 @@ class VideoCarSession : Session() {
 
 enum class CarMotion { PARKED, MOVING, UNKNOWN }
 
+/** Uygulamadaki gece/gündüz temasıyla aynı renkler (src/theme.js). */
+private data class CarPalette(
+    val background: Int,
+    val text: Int,
+    val muted: Int,
+    val accent: Int,
+    val onAccent: Int,
+    val scrim: Int,        // başlık ve ilerleme şeridinin arkasındaki geçiş
+    val track: Int,        // ilerleme çubuğunun boş kısmı
+) {
+    companion object {
+        val NIGHT = CarPalette(
+            background = 0xFF080808.toInt(), text = 0xFFF5F5F5.toInt(), muted = 0xFFA6A6A6.toInt(),
+            accent = 0xFFFF9B45.toInt(), onAccent = 0xFF16100B.toInt(),
+            scrim = 0xCC000000.toInt(), track = 0x55FFFFFF,
+        )
+        val DAY = CarPalette(
+            background = 0xFFFFFFFF.toInt(), text = 0xFF18221D.toInt(), muted = 0xFF66736B.toInt(),
+            accent = 0xFF176B46.toInt(), onAccent = 0xFFFFFFFF.toInt(),
+            scrim = 0xE6FFFFFF.toInt(), track = 0x33000000,
+        )
+
+        /** Araç farlar/saat ile gece-gündüz moduna geçer; ekran bunu izler. */
+        fun of(context: CarContext): CarPalette = if (context.isDarkMode) NIGHT else DAY
+    }
+}
+
 private object CarUi {
-    const val ACCENT = 0xFFFF9B45.toInt()
-    const val TEXT = 0xFFF5F5F5.toInt()
-    const val MUTED = 0xFFB4B4B4.toInt()
 
     fun icon(context: CarContext, name: String): CarIcon? {
         val id = context.resources.getIdentifier(name, "drawable", context.packageName)
@@ -117,7 +152,7 @@ class CarVideoController(private val carContext: CarContext) : SurfaceCallback {
     companion object {
         private const val TAG = "CarVideo"
         private const val MOVING_MPS = 13.89f      // ~4 km/sa üstü: hareket halinde
-        private const val PARKED_MPS = 12.7f      // ~1.5 km/sa altı: duruyor
+        private const val PARKED_MPS = 0.4f      // ~1.5 km/sa altı: duruyor
         private const val PARK_CONFIRM_MS = 3000L
         private const val GPS_STALE_MS = 5000L
         private const val CHROME_VISIBLE_MS = 4500L
@@ -443,7 +478,7 @@ class CarVideoController(private val carContext: CarContext) : SurfaceCallback {
             )
             virtualDisplay = display
             val pres = Presentation(carContext, display.display)
-            val built = CarVideoViews(pres.context)
+            val built = CarVideoViews(pres.context, CarPalette.of(carContext))
             built.videoView.holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
                     videoHolder = holder
@@ -487,6 +522,14 @@ class CarVideoController(private val carContext: CarContext) : SurfaceCallback {
         presentation = null
         virtualDisplay = null
         views = null
+    }
+
+    /** Araç gece/gündüz moduna geçince oynatıcının renklerini günceller. */
+    fun applyTheme() {
+        main.post {
+            views?.applyPalette(CarPalette.of(carContext))
+            renderState()
+        }
     }
 
     private fun showChrome() {
@@ -573,12 +616,12 @@ class CarVideoController(private val carContext: CarContext) : SurfaceCallback {
 }
 
 /** Araç ekranındaki oynatıcı görünümü: tam ekran video, üstte başlık, altta ilerleme, kilit katmanı. */
-private class CarVideoViews(context: Context) {
+private class CarVideoViews(context: Context, palette: CarPalette) {
     private val metrics = context.resources.displayMetrics
     fun dp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, metrics).toInt()
     private fun sp(view: TextView, value: Float) = view.setTextSize(TypedValue.COMPLEX_UNIT_SP, value)
 
-    val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
+    val root = FrameLayout(context)
     val videoView = SurfaceView(context)
     val topBar = LinearLayout(context)
     val title = TextView(context)
@@ -590,56 +633,76 @@ private class CarVideoViews(context: Context) {
     val lockTitle = TextView(context)
     val lockBody = TextView(context)
     val idle = LinearLayout(context)
+    private val idleBrand = TextView(context)
+    private val idleTitle = TextView(context)
+    private val idleHint = TextView(context)
+    private val badge = TextView(context)
 
     init {
         root.addView(videoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
 
-        // Üst bilgi şeridi (koyu geçişli)
+        // Üst bilgi şeridi
         topBar.orientation = LinearLayout.VERTICAL
-        topBar.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xCC000000.toInt(), 0x00000000))
-        title.setTextColor(CarUi.TEXT); sp(title, 22f); title.typeface = Typeface.DEFAULT_BOLD
+        sp(title, 22f); title.typeface = Typeface.DEFAULT_BOLD
         title.maxLines = 1; title.ellipsize = android.text.TextUtils.TruncateAt.END
-        subtitle.setTextColor(CarUi.ACCENT); sp(subtitle, 14f)
+        sp(subtitle, 14f)
         topBar.addView(title)
         topBar.addView(subtitle)
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         // Alt ilerleme şeridi
         bottomBar.orientation = LinearLayout.VERTICAL
-        bottomBar.background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xCC000000.toInt(), 0x00000000))
-        progress.progressTintList = android.content.res.ColorStateList.valueOf(CarUi.ACCENT)
-        progress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x55FFFFFF)
         bottomBar.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6f)))
-        time.setTextColor(CarUi.MUTED); sp(time, 14f)
+        sp(time, 14f)
         bottomBar.addView(time, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6f) })
         root.addView(bottomBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
         // Seçim yapılmadığında
         idle.orientation = LinearLayout.VERTICAL
         idle.gravity = Gravity.CENTER
-        idle.addView(TextView(context).apply { text = "Media Toolkit"; setTextColor(CarUi.ACCENT); sp(this, 14f); gravity = Gravity.CENTER })
-        idle.addView(TextView(context).apply { text = "Park halinde video"; setTextColor(CarUi.TEXT); sp(this, 28f); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER })
-        idle.addView(TextView(context).apply { text = "Listeden bir video seçin."; setTextColor(CarUi.MUTED); sp(this, 16f); gravity = Gravity.CENTER })
+        idleBrand.text = "Media Toolkit"; sp(idleBrand, 14f); idleBrand.gravity = Gravity.CENTER
+        idleTitle.text = "Park halinde video"; sp(idleTitle, 28f); idleTitle.typeface = Typeface.DEFAULT_BOLD; idleTitle.gravity = Gravity.CENTER
+        idleHint.text = "Listeden bir video seçin."; sp(idleHint, 16f); idleHint.gravity = Gravity.CENTER
+        idle.addView(idleBrand); idle.addView(idleTitle); idle.addView(idleHint)
         root.addView(idle, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // Park kilidi katmanı (görüntüyü tamamen örter)
         lock.orientation = LinearLayout.VERTICAL
         lock.gravity = Gravity.CENTER
-        lock.setBackgroundColor(Color.BLACK)
         lock.isClickable = true
-        val badge = TextView(context).apply {
-            text = "PARK KİLİDİ"
-            setTextColor(0xFF16100B.toInt()); sp(this, 12f); typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
-            background = GradientDrawable().apply { setColor(CarUi.ACCENT); cornerRadius = dp(12f).toFloat() }
-        }
+        badge.text = "PARK KİLİDİ"
+        sp(badge, 12f); badge.typeface = Typeface.DEFAULT_BOLD
+        badge.setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
         lock.addView(badge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16f) })
-        lockTitle.setTextColor(CarUi.TEXT); sp(lockTitle, 26f); lockTitle.typeface = Typeface.DEFAULT_BOLD; lockTitle.gravity = Gravity.CENTER
-        lockBody.setTextColor(CarUi.MUTED); sp(lockBody, 16f); lockBody.gravity = Gravity.CENTER
+        sp(lockTitle, 26f); lockTitle.typeface = Typeface.DEFAULT_BOLD; lockTitle.gravity = Gravity.CENTER
+        sp(lockBody, 16f); lockBody.gravity = Gravity.CENTER
         lock.addView(lockTitle)
         lock.addView(lockBody, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8f) })
         lock.visibility = View.VISIBLE
         root.addView(lock, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        applyPalette(palette)
+    }
+
+    /** Gece (siyah/turuncu) ya da gündüz (beyaz/yeşil) renklerini uygular. */
+    fun applyPalette(p: CarPalette) {
+        val clear = p.scrim and 0x00FFFFFF
+        root.setBackgroundColor(p.background)
+        lock.setBackgroundColor(p.background)
+        topBar.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(p.scrim, clear))
+        bottomBar.background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(p.scrim, clear))
+        title.setTextColor(p.text)
+        subtitle.setTextColor(p.accent)
+        time.setTextColor(p.muted)
+        progress.progressTintList = android.content.res.ColorStateList.valueOf(p.accent)
+        progress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(p.track)
+        idleBrand.setTextColor(p.accent)
+        idleTitle.setTextColor(p.text)
+        idleHint.setTextColor(p.muted)
+        badge.setTextColor(p.onAccent)
+        badge.background = GradientDrawable().apply { setColor(p.accent); cornerRadius = dp(12f).toFloat() }
+        lockTitle.setTextColor(p.text)
+        lockBody.setTextColor(p.muted)
     }
 }
 
@@ -753,7 +816,7 @@ class VideoPlayerScreen(carContext: CarContext, private val controller: CarVideo
         return NavigationTemplate.Builder()
             .setActionStrip(actions)
             .setMapActionStrip(mapActions.build())
-            .setBackgroundColor(CarColor.createCustom(Color.BLACK, Color.BLACK))
+            .setBackgroundColor(CarColor.createCustom(Color.WHITE, Color.BLACK)) // gündüz beyaz, gece siyah
             .build()
     }
 }

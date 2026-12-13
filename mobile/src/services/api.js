@@ -192,9 +192,18 @@ if (Platform.OS === 'android') {
 // GECE MODU (TEMA) YÖNETİMİ
 // ==========================================
 
+// Android Auto müzik ekranındaki kapak ve düğme renkleri uygulamanın temasını izler.
+function syncCarTheme(isDark) {
+  if (Platform.OS !== 'android' || !YoutubeDLNative?.syncCarTheme) return;
+  try {
+    YoutubeDLNative.syncCarTheme(!!isDark);
+  } catch (_) {}
+}
+
 export async function getThemeMode() {
   try {
     const val = await AsyncStorage.getItem(THEME_STORAGE_KEY);
+    syncCarTheme(val === 'dark');
     return val === 'dark';
   } catch (_) {
     return false;
@@ -202,6 +211,7 @@ export async function getThemeMode() {
 }
 
 export async function setThemeMode(isDark) {
+  syncCarTheme(isDark);
   try {
     await AsyncStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
   } catch (e) {
@@ -213,12 +223,28 @@ export async function setThemeMode(isDark) {
 // ÖZEL ÇALMA LİSTELERİ (PLAYLIST) YÖNETİMİ
 // ==========================================
 
+// Android Auto kütüphanesi çalma listelerini yerel servisten okur; her değişiklikte ona da bildirilir.
+function syncCarPlaylists(list) {
+  if (Platform.OS !== 'android' || !YoutubeDLNative?.syncCarPlaylists) return;
+  try {
+    const slim = (Array.isArray(list) ? list : []).map((pl) => ({
+      id: pl.id,
+      name: pl.name,
+      trackFilenames: Array.isArray(pl.trackFilenames) ? pl.trackFilenames : [],
+    }));
+    YoutubeDLNative.syncCarPlaylists(JSON.stringify(slim));
+  } catch (_) {}
+}
+
 export async function getPlaylists() {
   try {
     const raw = await AsyncStorage.getItem(PLAYLISTS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        syncCarPlaylists(parsed);
+        return parsed;
+      }
     }
   } catch (e) {
     console.warn('Çalma listeleri okunamadı:', e);
@@ -229,6 +255,7 @@ export async function getPlaylists() {
 async function savePlaylists(list) {
   try {
     await AsyncStorage.setItem(PLAYLISTS_STORAGE_KEY, JSON.stringify(list));
+    syncCarPlaylists(list);
   } catch (e) {
     console.warn('Çalma listeleri kaydedilemedi:', e);
   }
@@ -457,6 +484,7 @@ export async function scanArchiveFolder(chooseFolder = false) {
         [LOCAL_HISTORY_KEY, JSON.stringify(unique)],
         [PLAYLISTS_STORAGE_KEY, JSON.stringify(updatedPlaylists)],
       ]);
+      syncCarPlaylists(updatedPlaylists);
     } else await AsyncStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(unique));
     return { ...result, items: unique, added, updated };
   });

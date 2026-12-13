@@ -19,7 +19,18 @@ CAR_ICONS = {
     "mt_car_repeat": ("#80FFFFFF", "M7,7h10v3l4,-4 -4,-4v3H5v6h2V7zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2v4z"),
     "mt_car_repeat_on": ("#FFFFFFFF", "M7,7h10v3l4,-4 -4,-4v3H5v6h2V7zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2v4z"),
     "mt_car_repeat_one": ("#FFFFFFFF", "M7,7h10v3l4,-4 -4,-4v3H5v6h2V7zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2v4zM13,15V9h-1l-2,1v1h1.5v4H13z"),
+    "mt_car_replay10": ("#FFFFFFFF", "M12,5V1L7,6l5,5V7c3.31,0 6,2.69 6,6s-2.69,6 -6,6 -6,-2.69 -6,-6H4c0,4.42 3.58,8 8,8s8,-3.58 8,-8 -3.58,-8 -8,-8z"),
+    "mt_car_forward10": ("#FFFFFFFF", "M12,5V1l5,5 -5,5V7c-3.31,0 -6,2.69 -6,6s2.69,6 6,6 6,-2.69 6,-6h2c0,4.42 -3.58,8 -8,8s-8,-3.58 -8,-8 3.58,-8 8,-8z"),
+    "mt_car_eq": ("#80FFFFFF", "M10,20h4V4h-4v16zM4,20h4v-8H4v8zM16,9v11h4V9h-4z"),
+    "mt_car_eq_on": ("#FFFF9B45", "M10,20h4V4h-4v16zM4,20h4v-8H4v8zM16,9v11h4V9h-4z"),
 }
+
+# Gece temasında açık düğmeler turuncu, gündüz temasında uygulamanın yeşili (#176B46 araçta okunsun diye açılmış ton).
+CAR_ON_ICONS = ["mt_car_shuffle_on", "mt_car_repeat_on", "mt_car_repeat_one", "mt_car_eq_on"]
+for _name in CAR_ON_ICONS:
+    _path = CAR_ICONS[_name][1]
+    CAR_ICONS[_name] = ("#FFFF9B45", _path)
+    CAR_ICONS[_name + "_day"] = ("#FF3DBE7E", _path)
 
 # Android Auto: müzik servisi, park halinde video ekranı ve kapak sağlayıcısı
 CAR_MANIFEST_BLOCK = """    <!-- mediatoolkit:begin -->

@@ -756,6 +756,18 @@ class YoutubeDLModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    /** Uygulamadaki çalma listelerini Android Auto kütüphanesine aktarır. */
+    @ReactMethod
+    fun syncCarPlaylists(json: String) {
+        MusicPlayerService.syncCarPlaylists(reactContext, json)
+    }
+
+    /** Uygulamanın gece/gündüz temasını Android Auto müzik ekranına aktarır. */
+    @ReactMethod
+    fun syncCarTheme(isDark: Boolean) {
+        MusicPlayerService.syncCarTheme(reactContext, isDark)
+    }
+
     @ReactMethod
     fun togglePlayPause(promise: Promise) {
         try {
